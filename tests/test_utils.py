@@ -1,4 +1,4 @@
-"""Offline unit tests for validation, XML parsing, host discovery, and port scanning."""
+"""Offline unit tests for validation, XML parsing, discovery, port scan, and service detection."""
 
 from __future__ import annotations
 
@@ -7,8 +7,20 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from recon.discovery import DiscoveryError, discover_hosts, parse_discovery_xml
-from recon.main import format_discovery_report, format_port_scan_report, main
-from recon.scanner import ScanError, parse_port_scan_xml, scan_ports
+from recon.main import (
+    format_discovery_report,
+    format_port_scan_report,
+    format_service_scan_report,
+    main,
+)
+from recon.scanner import (
+    PortResult,
+    ScanError,
+    detect_services,
+    parse_port_scan_xml,
+    parse_service_scan_xml,
+    scan_ports,
+)
 from recon.utils import sort_ip_addresses, validate_host_target, validate_target
 
 SAMPLE_XML = """<?xml version="1.0" encoding="UTF-8"?>
@@ -59,6 +71,32 @@ SAMPLE_PORT_SCAN_XML = """<?xml version="1.0" encoding="UTF-8"?>
       </port>
       <port protocol="tcp" portid="80">
         <state state="open" reason="syn-ack"/>
+      </port>
+    </ports>
+  </host>
+</nmaprun>
+"""
+
+SAMPLE_SERVICE_SCAN_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<nmaprun>
+  <host>
+    <status state="up" reason="syn-ack"/>
+    <address addr="192.168.1.1" addrtype="ipv4"/>
+    <ports>
+      <port protocol="tcp" portid="443">
+        <state state="open" reason="syn-ack"/>
+        <service name="https" product="nginx"/>
+      </port>
+      <port protocol="tcp" portid="22">
+        <state state="open" reason="syn-ack"/>
+        <service name="ssh" product="OpenSSH" version="9.6p1"/>
+      </port>
+      <port protocol="tcp" portid="5000">
+        <state state="open" reason="syn-ack"/>
+      </port>
+      <port protocol="tcp" portid="23">
+        <state state="closed" reason="conn-refused"/>
+        <service name="telnet"/>
       </port>
     </ports>
   </host>
@@ -207,6 +245,18 @@ class TestPortScanner(unittest.TestCase):
             [(22, "open"), (23, "closed"), (80, "open"), (443, "open")],
         )
 
+    def test_parse_service_scan_xml_handles_optional_fields(self) -> None:
+        results = parse_service_scan_xml(SAMPLE_SERVICE_SCAN_XML)
+        self.assertEqual(
+            results,
+            [
+                PortResult(port=22, state="open", service="ssh", version="OpenSSH 9.6p1"),
+                PortResult(port=23, state="closed", service="telnet", version=""),
+                PortResult(port=443, state="open", service="https", version="nginx"),
+                PortResult(port=5000, state="open", service="unknown", version=""),
+            ],
+        )
+
     def test_parse_port_scan_invalid_xml_raises(self) -> None:
         with self.assertRaises(ScanError):
             parse_port_scan_xml("<nmaprun><broken>")
@@ -234,6 +284,35 @@ class TestPortScanner(unittest.TestCase):
             capture_output=True,
             text=True,
             timeout=60,
+            check=False,
+        )
+
+    @patch("recon.scanner.find_nmap", return_value="/opt/homebrew/bin/nmap")
+    @patch("recon.scanner.subprocess.run")
+    def test_runs_expected_service_detection_command(
+        self, mock_run: MagicMock, _mock_nmap: MagicMock
+    ) -> None:
+        mock_run.return_value = subprocess.CompletedProcess(
+            args=[], returncode=0, stdout=SAMPLE_SERVICE_SCAN_XML, stderr=""
+        )
+        target, results = detect_services("192.168.1.1")
+        self.assertEqual(target, "192.168.1.1")
+        self.assertEqual(results[0].service, "ssh")
+        self.assertEqual(results[0].version, "OpenSSH 9.6p1")
+        mock_run.assert_called_once_with(
+            [
+                "/opt/homebrew/bin/nmap",
+                "-sT",
+                "-sV",
+                "--top-ports",
+                "100",
+                "-oX",
+                "-",
+                "192.168.1.1",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=120,
             check=False,
         )
 
@@ -299,6 +378,23 @@ class TestCLI(unittest.TestCase):
     def test_cli_scan_invalid_target_returns_1(self) -> None:
         self.assertEqual(main(["scan", "--target", "192.168.1.0/24"]), 1)
 
+    @patch(
+        "recon.main.detect_services",
+        return_value=(
+            "192.168.1.1",
+            [
+                PortResult(port=22, state="open", service="ssh", version="OpenSSH 9.6p1"),
+                PortResult(port=23, state="closed", service="telnet", version=""),
+                PortResult(port=5000, state="open", service="unknown", version=""),
+            ],
+        ),
+    )
+    def test_cli_services_success(self, _mock_services: MagicMock) -> None:
+        self.assertEqual(main(["services", "--target", "192.168.1.1"]), 0)
+
+    def test_cli_services_invalid_target_returns_1(self) -> None:
+        self.assertEqual(main(["services", "--target", "192.168.1.0/24"]), 1)
+
     def test_report_format_zero_hosts(self) -> None:
         report = format_discovery_report("192.168.1.0/24", [])
         self.assertIn("No live hosts detected.", report)
@@ -319,6 +415,22 @@ class TestCLI(unittest.TestCase):
         report = format_port_scan_report("192.168.1.1", [(22, "filtered")])
         self.assertIn("No open ports detected.", report)
         self.assertIn("Total open ports: 0", report)
+
+    def test_service_scan_report_format(self) -> None:
+        report = format_service_scan_report(
+            "192.168.1.1",
+            [
+                PortResult(port=22, state="open", service="ssh", version="OpenSSH 9.6p1"),
+                PortResult(port=23, state="closed", service="telnet", version=""),
+                PortResult(port=5000, state="open", service="unknown", version=""),
+            ],
+        )
+        self.assertIn("Operation: Service Detection", report)
+        self.assertIn("ssh", report)
+        self.assertIn("OpenSSH 9.6p1", report)
+        self.assertIn("unknown", report)
+        self.assertNotIn("telnet", report)
+        self.assertIn("Total open ports: 2", report)
 
 
 if __name__ == "__main__":

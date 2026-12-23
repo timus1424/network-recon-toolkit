@@ -1,7 +1,8 @@
-"""Port scanning module using Nmap TCP connect scan (-sT) with XML output."""
+"""Port scanning and service/version detection using Nmap with XML output."""
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import subprocess
 import xml.etree.ElementTree as ET
 
@@ -9,11 +10,21 @@ from recon.utils import find_nmap, validate_host_target
 
 
 class ScanError(Exception):
-    """Raised when a port scan fails to execute or parse Nmap output."""
+    """Raised when a port or service scan fails to execute or parse Nmap output."""
 
 
-def parse_port_scan_xml(xml_output: str) -> list[tuple[int, str]]:
-    """Parse Nmap XML output and return sorted (port_number, state) tuples."""
+@dataclass(frozen=True)
+class PortResult:
+    """Structured result for a single scanned TCP port."""
+
+    port: int
+    state: str
+    service: str = "unknown"
+    version: str = ""
+
+
+def parse_service_scan_xml(xml_output: str) -> list[PortResult]:
+    """Parse Nmap XML output and return sorted PortResult records."""
     if not xml_output or not xml_output.strip():
         raise ScanError("Nmap returned empty XML output.")
 
@@ -22,7 +33,7 @@ def parse_port_scan_xml(xml_output: str) -> list[tuple[int, str]]:
     except ET.ParseError as exc:
         raise ScanError(f"Failed to parse Nmap XML output: {exc}") from exc
 
-    results: dict[int, str] = {}
+    results: dict[int, PortResult] = {}
     for host in root.findall("host"):
         ports = host.find("ports")
         if ports is None:
@@ -43,16 +54,36 @@ def parse_port_scan_xml(xml_output: str) -> list[tuple[int, str]]:
             except ValueError as exc:
                 raise ScanError(f"Invalid port number '{port_id}' in Nmap XML.") from exc
 
-            results[port_num] = state.lower()
+            service_el = port.find("service")
+            service_name = "unknown"
+            version_text = ""
+            if service_el is not None:
+                service_name = service_el.get("name") or "unknown"
+                product = (service_el.get("product") or "").strip()
+                version = (service_el.get("version") or "").strip()
+                version_text = " ".join(part for part in (product, version) if part)
 
-    return sorted(results.items(), key=lambda item: item[0])
+            results[port_num] = PortResult(
+                port=port_num,
+                state=state.lower(),
+                service=service_name,
+                version=version_text,
+            )
+
+    return [results[port] for port in sorted(results)]
 
 
-def scan_ports(target: str, timeout: int = 60) -> tuple[str, list[tuple[int, str]]]:
-    """Run Nmap TCP connect scan (-sT --top-ports 100 -oX -) against a target.
+def parse_port_scan_xml(xml_output: str) -> list[tuple[int, str]]:
+    """Parse Nmap XML output and return sorted (port_number, state) tuples."""
+    return [(item.port, item.state) for item in parse_service_scan_xml(xml_output)]
 
-    Returns a tuple of (normalized_target, sorted_port_states).
-    """
+
+def _run_nmap_port_scan(
+    target: str,
+    timeout: int,
+    with_services: bool,
+) -> tuple[str, str]:
+    """Validate target and execute Nmap -sT (optionally with -sV) returning raw XML."""
     normalized_target, is_ipv6 = validate_host_target(target)
 
     try:
@@ -63,7 +94,10 @@ def scan_ports(target: str, timeout: int = 60) -> tuple[str, list[tuple[int, str
     cmd = [nmap_path]
     if is_ipv6:
         cmd.append("-6")
-    cmd.extend(["-sT", "--top-ports", "100", "-oX", "-", normalized_target])
+    cmd.append("-sT")
+    if with_services:
+        cmd.append("-sV")
+    cmd.extend(["--top-ports", "100", "-oX", "-", normalized_target])
 
     try:
         result = subprocess.run(
@@ -84,5 +118,16 @@ def scan_ports(target: str, timeout: int = 60) -> tuple[str, list[tuple[int, str
         details = (result.stderr or result.stdout or "Unknown Nmap error.").strip()
         raise ScanError(f"Nmap exited with error code {result.returncode}: {details}")
 
-    port_states = parse_port_scan_xml(result.stdout)
-    return normalized_target, port_states
+    return normalized_target, result.stdout
+
+
+def scan_ports(target: str, timeout: int = 60) -> tuple[str, list[tuple[int, str]]]:
+    """Run Nmap TCP connect scan (-sT --top-ports 100 -oX -) against a target."""
+    normalized_target, xml_output = _run_nmap_port_scan(target, timeout, with_services=False)
+    return normalized_target, parse_port_scan_xml(xml_output)
+
+
+def detect_services(target: str, timeout: int = 120) -> tuple[str, list[PortResult]]:
+    """Run Nmap service/version detection (-sT -sV --top-ports 100 -oX -)."""
+    normalized_target, xml_output = _run_nmap_port_scan(target, timeout, with_services=True)
+    return normalized_target, parse_service_scan_xml(xml_output)

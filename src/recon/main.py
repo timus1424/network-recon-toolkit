@@ -6,7 +6,7 @@ import argparse
 import sys
 
 from recon.discovery import DiscoveryError, discover_hosts
-from recon.scanner import ScanError, scan_ports
+from recon.scanner import PortResult, ScanError, detect_services, scan_ports
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -40,13 +40,29 @@ def build_parser() -> argparse.ArgumentParser:
     scan_parser.add_argument(
         "--target",
         required=True,
-        help="Target IPv4/IPv6 address or hostname (e.g. 192.168.1.1 or scanme.nmap.org).",
+        help="Target IPv4/IPv6 address or hostname (e.g. 192.168.1.1 or router.local).",
     )
     scan_parser.add_argument(
         "--timeout",
         type=int,
         default=60,
         help="Maximum seconds to wait for Nmap to finish (default: 60).",
+    )
+
+    services_parser = subparsers.add_parser(
+        "services",
+        help="Detect services and versions on open top-100 TCP ports using Nmap (-sT -sV).",
+    )
+    services_parser.add_argument(
+        "--target",
+        required=True,
+        help="Target IPv4/IPv6 address or hostname (e.g. 192.168.1.1 or router.local).",
+    )
+    services_parser.add_argument(
+        "--timeout",
+        type=int,
+        default=120,
+        help="Maximum seconds to wait for Nmap to finish (default: 120).",
     )
 
     return parser
@@ -121,6 +137,43 @@ def format_port_scan_report(target: str, port_states: list[tuple[int, str]]) -> 
     return "\n".join(lines)
 
 
+def format_service_scan_report(target: str, port_results: list[PortResult]) -> str:
+    """Format open ports and detected services/versions into a readable report."""
+    open_ports = [item for item in port_results if item.state == "open"]
+
+    lines = [
+        "========================================",
+        "       NETWORK RECON TOOLKIT",
+        "========================================",
+        "",
+        "Operation: Service Detection",
+        f"Target: {target}",
+        "",
+        "[+] Starting service/version detection...",
+        "",
+    ]
+
+    if open_ports:
+        lines.append(f"{'PORT':<8}{'STATE':<8}{'SERVICE':<14}VERSION")
+        lines.append("--------------------------------------------------")
+        for item in open_ports:
+            version = item.version or "-"
+            lines.append(f"{item.port:<8}{item.state.upper():<8}{item.service:<14}{version}")
+    else:
+        lines.append("[-] No open ports detected.")
+
+    lines.extend(
+        [
+            "",
+            "----------------------------------------",
+            f"Total open ports: {len(open_ports)}",
+            "Scan completed successfully.",
+            "----------------------------------------",
+        ]
+    )
+    return "\n".join(lines)
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run the CLI and return a process exit code."""
     parser = build_parser()
@@ -148,6 +201,16 @@ def main(argv: list[str] | None = None) -> int:
             return 1
 
         print(format_port_scan_report(normalized_target, port_states))
+        return 0
+
+    if args.command == "services":
+        try:
+            normalized_target, port_results = detect_services(args.target, timeout=args.timeout)
+        except (ValueError, ScanError) as exc:
+            print(f"[!] Error: {exc}", file=sys.stderr)
+            return 1
+
+        print(format_service_scan_report(normalized_target, port_results))
         return 0
 
     parser.print_help()
