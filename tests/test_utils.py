@@ -1,4 +1,4 @@
-"""Offline unit tests for target validation, XML parsing, and host discovery."""
+"""Offline unit tests for validation, XML parsing, host discovery, and port scanning."""
 
 from __future__ import annotations
 
@@ -7,8 +7,9 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from recon.discovery import DiscoveryError, discover_hosts, parse_discovery_xml
-from recon.main import format_discovery_report, main
-from recon.utils import sort_ip_addresses, validate_target
+from recon.main import format_discovery_report, format_port_scan_report, main
+from recon.scanner import ScanError, parse_port_scan_xml, scan_ports
+from recon.utils import sort_ip_addresses, validate_host_target, validate_target
 
 SAMPLE_XML = """<?xml version="1.0" encoding="UTF-8"?>
 <nmaprun>
@@ -41,6 +42,43 @@ EMPTY_XML = """<?xml version="1.0" encoding="UTF-8"?>
 </nmaprun>
 """
 
+SAMPLE_PORT_SCAN_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<nmaprun>
+  <host>
+    <status state="up" reason="syn-ack"/>
+    <address addr="192.168.1.1" addrtype="ipv4"/>
+    <ports>
+      <port protocol="tcp" portid="443">
+        <state state="open" reason="syn-ack"/>
+      </port>
+      <port protocol="tcp" portid="22">
+        <state state="open" reason="syn-ack"/>
+      </port>
+      <port protocol="tcp" portid="23">
+        <state state="closed" reason="conn-refused"/>
+      </port>
+      <port protocol="tcp" portid="80">
+        <state state="open" reason="syn-ack"/>
+      </port>
+    </ports>
+  </host>
+</nmaprun>
+"""
+
+EMPTY_PORT_SCAN_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<nmaprun>
+  <host>
+    <status state="up" reason="syn-ack"/>
+    <address addr="192.168.1.1" addrtype="ipv4"/>
+    <ports>
+      <port protocol="tcp" portid="22">
+        <state state="filtered" reason="no-response"/>
+      </port>
+    </ports>
+  </host>
+</nmaprun>
+"""
+
 
 class TestValidateTarget(unittest.TestCase):
     def test_valid_ipv4_single(self) -> None:
@@ -59,6 +97,31 @@ class TestValidateTarget(unittest.TestCase):
             with self.subTest(target=bad):
                 with self.assertRaises(ValueError):
                     validate_target(bad)
+
+
+class TestValidateHostTarget(unittest.TestCase):
+    def test_valid_ipv4_and_ipv6(self) -> None:
+        self.assertEqual(validate_host_target("192.168.1.1"), ("192.168.1.1", False))
+        self.assertEqual(validate_host_target("::1"), ("::1", True))
+
+    def test_valid_hostnames(self) -> None:
+        self.assertEqual(validate_host_target("localhost"), ("localhost", False))
+        self.assertEqual(validate_host_target("Router.Local."), ("router.local", False))
+
+    def test_invalid_host_targets(self) -> None:
+        for bad in (
+            "",
+            "   ",
+            "192.168.1.0/24",
+            "999.1.1.1",
+            "-bad.local",
+            "bad..local",
+            "192.168.1.1; rm -rf /",
+            "router.local/path",
+        ):
+            with self.subTest(target=bad):
+                with self.assertRaises(ValueError):
+                    validate_host_target(bad)
 
 
 class TestDiscoveryParsing(unittest.TestCase):
@@ -136,18 +199,126 @@ class TestDiscoverHosts(unittest.TestCase):
             discover_hosts("192.168.1.0/24")
 
 
+class TestPortScanner(unittest.TestCase):
+    def test_parse_port_scan_xml_sorts_and_preserves_states(self) -> None:
+        results = parse_port_scan_xml(SAMPLE_PORT_SCAN_XML)
+        self.assertEqual(
+            results,
+            [(22, "open"), (23, "closed"), (80, "open"), (443, "open")],
+        )
+
+    def test_parse_port_scan_invalid_xml_raises(self) -> None:
+        with self.assertRaises(ScanError):
+            parse_port_scan_xml("<nmaprun><broken>")
+
+    def test_parse_port_scan_empty_output_raises(self) -> None:
+        with self.assertRaises(ScanError):
+            parse_port_scan_xml("   ")
+
+    @patch("recon.scanner.find_nmap", return_value="/opt/homebrew/bin/nmap")
+    @patch("recon.scanner.subprocess.run")
+    def test_runs_expected_tcp_connect_command(
+        self, mock_run: MagicMock, _mock_nmap: MagicMock
+    ) -> None:
+        mock_run.return_value = subprocess.CompletedProcess(
+            args=[], returncode=0, stdout=SAMPLE_PORT_SCAN_XML, stderr=""
+        )
+        target, results = scan_ports("192.168.1.1")
+        self.assertEqual(target, "192.168.1.1")
+        self.assertEqual(
+            results,
+            [(22, "open"), (23, "closed"), (80, "open"), (443, "open")],
+        )
+        mock_run.assert_called_once_with(
+            ["/opt/homebrew/bin/nmap", "-sT", "--top-ports", "100", "-oX", "-", "192.168.1.1"],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+
+    @patch("recon.scanner.find_nmap", return_value="/opt/homebrew/bin/nmap")
+    @patch("recon.scanner.subprocess.run")
+    def test_adds_dash_6_for_ipv6_port_scan(
+        self, mock_run: MagicMock, _mock_nmap: MagicMock
+    ) -> None:
+        mock_run.return_value = subprocess.CompletedProcess(
+            args=[], returncode=0, stdout=EMPTY_PORT_SCAN_XML, stderr=""
+        )
+        scan_ports("::1")
+        args_sent = mock_run.call_args.args[0]
+        self.assertEqual(
+            args_sent,
+            ["/opt/homebrew/bin/nmap", "-6", "-sT", "--top-ports", "100", "-oX", "-", "::1"],
+        )
+
+    @patch("recon.scanner.find_nmap", return_value="/opt/homebrew/bin/nmap")
+    @patch(
+        "recon.scanner.subprocess.run",
+        side_effect=subprocess.TimeoutExpired(cmd="nmap", timeout=5),
+    )
+    def test_port_scan_handles_timeout(self, _mock_run: MagicMock, _mock_nmap: MagicMock) -> None:
+        with self.assertRaises(ScanError):
+            scan_ports("192.168.1.1", timeout=5)
+
+    @patch("recon.scanner.find_nmap", return_value="/opt/homebrew/bin/nmap")
+    @patch("recon.scanner.subprocess.run")
+    def test_port_scan_handles_nonzero_exit(
+        self, mock_run: MagicMock, _mock_nmap: MagicMock
+    ) -> None:
+        mock_run.return_value = subprocess.CompletedProcess(
+            args=[], returncode=1, stdout="", stderr="Failed to resolve"
+        )
+        with self.assertRaises(ScanError):
+            scan_ports("nonexistent.invalid")
+
+    @patch("recon.scanner.find_nmap", side_effect=FileNotFoundError("Nmap not found"))
+    def test_port_scan_handles_missing_nmap(self, _mock_nmap: MagicMock) -> None:
+        with self.assertRaises(ScanError):
+            scan_ports("192.168.1.1")
+
+
 class TestCLI(unittest.TestCase):
-    @patch("recon.main.discover_hosts", return_value=("192.168.1.0/24", ["192.168.1.1", "192.168.1.2"]))
-    def test_cli_success(self, _mock_discover: MagicMock) -> None:
+    @patch(
+        "recon.main.discover_hosts",
+        return_value=("192.168.1.0/24", ["192.168.1.1", "192.168.1.2"]),
+    )
+    def test_cli_discover_success(self, _mock_discover: MagicMock) -> None:
         self.assertEqual(main(["discover", "--target", "192.168.1.0/24"]), 0)
 
-    def test_cli_invalid_target_returns_1(self) -> None:
+    def test_cli_discover_invalid_target_returns_1(self) -> None:
         self.assertEqual(main(["discover", "--target", "bad-target"]), 1)
+
+    @patch(
+        "recon.main.scan_ports",
+        return_value=("192.168.1.1", [(22, "open"), (23, "closed"), (80, "open"), (443, "open")]),
+    )
+    def test_cli_scan_success(self, _mock_scan: MagicMock) -> None:
+        self.assertEqual(main(["scan", "--target", "192.168.1.1"]), 0)
+
+    def test_cli_scan_invalid_target_returns_1(self) -> None:
+        self.assertEqual(main(["scan", "--target", "192.168.1.0/24"]), 1)
 
     def test_report_format_zero_hosts(self) -> None:
         report = format_discovery_report("192.168.1.0/24", [])
         self.assertIn("No live hosts detected.", report)
         self.assertIn("Total hosts detected: 0", report)
+
+    def test_port_scan_report_format_open_only(self) -> None:
+        report = format_port_scan_report(
+            "192.168.1.1", [(22, "open"), (23, "closed"), (80, "open"), (443, "open")]
+        )
+        self.assertIn("Operation: Port Scan", report)
+        self.assertIn("22        OPEN", report)
+        self.assertIn("80        OPEN", report)
+        self.assertIn("443       OPEN", report)
+        self.assertNotIn("23        ", report)
+        self.assertIn("Total open ports: 3", report)
+
+    def test_port_scan_report_format_zero_open(self) -> None:
+        report = format_port_scan_report("192.168.1.1", [(22, "filtered")])
+        self.assertIn("No open ports detected.", report)
+        self.assertIn("Total open ports: 0", report)
 
 
 if __name__ == "__main__":

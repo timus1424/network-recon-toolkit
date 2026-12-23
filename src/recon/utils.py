@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ipaddress
 import os
+import re
 import shutil
 
 IPNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
@@ -12,6 +13,8 @@ FALLBACK_NMAP_PATHS = (
     "/opt/homebrew/bin/nmap",
     "/usr/local/bin/nmap",
 )
+
+_HOSTNAME_LABEL_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
 
 
 def validate_target(target: str) -> IPNetwork:
@@ -32,6 +35,50 @@ def validate_target(target: str) -> IPNetwork:
             f"Invalid target '{cleaned}'. Expected an IPv4/IPv6 address or CIDR network "
             "(for example, 192.168.1.1 or 192.168.1.0/24)."
         ) from exc
+
+
+def validate_host_target(target: str) -> tuple[str, bool]:
+    """Validate a single IPv4/IPv6 address or hostname for port scanning.
+
+    Returns a tuple of (normalized_target, is_ipv6).
+    """
+    if not isinstance(target, str) or not target.strip():
+        raise ValueError("Target cannot be empty. Provide an IP address or hostname.")
+
+    cleaned = target.strip()
+
+    try:
+        ip = ipaddress.ip_address(cleaned)
+        return str(ip), ip.version == 6
+    except ValueError:
+        pass
+
+    candidate = cleaned[:-1] if cleaned.endswith(".") else cleaned
+    if (
+        len(candidate) == 0
+        or len(candidate) > 253
+        or candidate.startswith("-")
+        or any(ch.isdigit() is False and ch not in ".-" and not ch.isalpha() for ch in candidate)
+    ):
+        raise ValueError(
+            f"Invalid target '{cleaned}'. Expected an IPv4/IPv6 address or valid hostname "
+            "(for example, 192.168.1.1 or scanme.nmap.org)."
+        )
+
+    labels = candidate.split(".")
+    if not all(_HOSTNAME_LABEL_RE.match(label) for label in labels):
+        raise ValueError(
+            f"Invalid target '{cleaned}'. Expected an IPv4/IPv6 address or valid hostname "
+            "(for example, 192.168.1.1 or scanme.nmap.org)."
+        )
+
+    # Reject all-numeric dotted strings like "999.1.1.1" that failed IP parsing.
+    if all(label.isdigit() for label in labels):
+        raise ValueError(
+            f"Invalid target '{cleaned}'. Expected a valid IPv4/IPv6 address or hostname."
+        )
+
+    return candidate.lower(), False
 
 
 def find_nmap() -> str:
