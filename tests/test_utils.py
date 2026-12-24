@@ -1,8 +1,11 @@
-"""Offline unit tests for validation, XML parsing, discovery, port scan, and service detection."""
+"""Offline unit tests for validation, XML parsing, discovery, port scan, service detection, and reporting."""
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -13,6 +16,7 @@ from recon.main import (
     format_service_scan_report,
     main,
 )
+from recon.reporting import save_report
 from recon.scanner import (
     PortResult,
     ScanError,
@@ -357,6 +361,44 @@ class TestPortScanner(unittest.TestCase):
             scan_ports("192.168.1.1")
 
 
+class TestReporting(unittest.TestCase):
+    def test_save_txt_report_sanitizes_target(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = save_report(
+                operation="discover",
+                target="192.168.1.0/24",
+                text_report="Sample report",
+                results=["192.168.1.1"],
+                fmt="txt",
+                reports_dir=tmpdir,
+            )
+            self.assertEqual(path.suffix, ".txt")
+            self.assertTrue(path.name.startswith("discover_192_168_1_0_24_"))
+            self.assertEqual(path.read_text(encoding="utf-8"), "Sample report\n")
+
+    def test_save_json_report_writes_structured_payload(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = save_report(
+                operation="services",
+                target="192.168.1.1",
+                text_report="Ignored for json",
+                results=[{"port": 22, "state": "open", "service": "ssh", "version": "OpenSSH"}],
+                fmt="json",
+                reports_dir=tmpdir,
+            )
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(payload["operation"], "services")
+            self.assertEqual(payload["target"], "192.168.1.1")
+            self.assertEqual(payload["count"], 1)
+            self.assertEqual(payload["results"][0]["service"], "ssh")
+            self.assertIn("timestamp_utc", payload)
+
+    def test_save_report_rejects_invalid_format(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with self.assertRaises(ValueError):
+                save_report("scan", "192.168.1.1", "x", [], fmt="xml", reports_dir=tmpdir)
+
+
 class TestCLI(unittest.TestCase):
     @patch(
         "recon.main.discover_hosts",
@@ -364,6 +406,18 @@ class TestCLI(unittest.TestCase):
     )
     def test_cli_discover_success(self, _mock_discover: MagicMock) -> None:
         self.assertEqual(main(["discover", "--target", "192.168.1.0/24"]), 0)
+
+    @patch("recon.main.save_report", return_value=Path("reports/discover_mock.json"))
+    @patch(
+        "recon.main.discover_hosts",
+        return_value=("192.168.1.0/24", ["192.168.1.1"]),
+    )
+    def test_cli_discover_save_json(
+        self, _mock_discover: MagicMock, mock_save: MagicMock
+    ) -> None:
+        self.assertEqual(main(["discover", "--target", "192.168.1.0/24", "--save", "json"]), 0)
+        mock_save.assert_called_once()
+        self.assertEqual(mock_save.call_args.args[4], "json")
 
     def test_cli_discover_invalid_target_returns_1(self) -> None:
         self.assertEqual(main(["discover", "--target", "bad-target"]), 1)

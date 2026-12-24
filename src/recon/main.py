@@ -3,10 +3,27 @@
 from __future__ import annotations
 
 import argparse
+from dataclasses import asdict
 import sys
 
 from recon.discovery import DiscoveryError, discover_hosts
+from recon.reporting import SUPPORTED_FORMATS, save_report
 from recon.scanner import PortResult, ScanError, detect_services, scan_ports
+
+
+def _add_common_options(parser: argparse.ArgumentParser, default_timeout: int) -> None:
+    """Attach --timeout and --save options shared by all subcommands."""
+    parser.add_argument(
+        "--timeout",
+        type=int,
+        default=default_timeout,
+        help=f"Maximum seconds to wait for Nmap to finish (default: {default_timeout}).",
+    )
+    parser.add_argument(
+        "--save",
+        choices=SUPPORTED_FORMATS,
+        help="Optionally save the report to reports/ as txt or json.",
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -26,12 +43,7 @@ def build_parser() -> argparse.ArgumentParser:
         required=True,
         help="Target IPv4/IPv6 address or CIDR network (e.g. 192.168.1.0/24).",
     )
-    discover_parser.add_argument(
-        "--timeout",
-        type=int,
-        default=60,
-        help="Maximum seconds to wait for Nmap to finish (default: 60).",
-    )
+    _add_common_options(discover_parser, default_timeout=60)
 
     scan_parser = subparsers.add_parser(
         "scan",
@@ -42,12 +54,7 @@ def build_parser() -> argparse.ArgumentParser:
         required=True,
         help="Target IPv4/IPv6 address or hostname (e.g. 192.168.1.1 or router.local).",
     )
-    scan_parser.add_argument(
-        "--timeout",
-        type=int,
-        default=60,
-        help="Maximum seconds to wait for Nmap to finish (default: 60).",
-    )
+    _add_common_options(scan_parser, default_timeout=60)
 
     services_parser = subparsers.add_parser(
         "services",
@@ -58,12 +65,7 @@ def build_parser() -> argparse.ArgumentParser:
         required=True,
         help="Target IPv4/IPv6 address or hostname (e.g. 192.168.1.1 or router.local).",
     )
-    services_parser.add_argument(
-        "--timeout",
-        type=int,
-        default=120,
-        help="Maximum seconds to wait for Nmap to finish (default: 120).",
-    )
+    _add_common_options(services_parser, default_timeout=120)
 
     return parser
 
@@ -190,7 +192,11 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[!] Error: {exc}", file=sys.stderr)
             return 1
 
-        print(format_discovery_report(normalized_target, hosts))
+        report = format_discovery_report(normalized_target, hosts)
+        print(report)
+        if args.save:
+            saved_path = save_report("discover", normalized_target, report, hosts, args.save)
+            print(f"\n[+] Report saved to: {saved_path}")
         return 0
 
     if args.command == "scan":
@@ -200,7 +206,14 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[!] Error: {exc}", file=sys.stderr)
             return 1
 
-        print(format_port_scan_report(normalized_target, port_states))
+        report = format_port_scan_report(normalized_target, port_states)
+        print(report)
+        if args.save:
+            open_results = [
+                {"port": port, "state": state} for port, state in port_states if state == "open"
+            ]
+            saved_path = save_report("scan", normalized_target, report, open_results, args.save)
+            print(f"\n[+] Report saved to: {saved_path}")
         return 0
 
     if args.command == "services":
@@ -210,7 +223,14 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[!] Error: {exc}", file=sys.stderr)
             return 1
 
-        print(format_service_scan_report(normalized_target, port_results))
+        report = format_service_scan_report(normalized_target, port_results)
+        print(report)
+        if args.save:
+            open_results = [asdict(item) for item in port_results if item.state == "open"]
+            saved_path = save_report(
+                "services", normalized_target, report, open_results, args.save
+            )
+            print(f"\n[+] Report saved to: {saved_path}")
         return 0
 
     parser.print_help()

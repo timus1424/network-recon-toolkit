@@ -48,7 +48,11 @@ PYTHONPATH=src python -m recon.main scan --target 192.168.1.1
 PYTHONPATH=src python -m recon.main services --target 192.168.1.1
 ```
 
-All three subcommands also accept an optional `--timeout <seconds>` flag (defaults: `60` for `discover`/`scan`, `120` for `services`). IPv6 targets automatically pass `-6` to Nmap.
+All three subcommands also accept:
+- `--timeout <seconds>` (defaults: `60` for `discover`/`scan`, `120` for `services`).
+- `--save txt` or `--save json` to save a timestamped report into `reports/`.
+
+IPv6 targets automatically pass `-6` to Nmap. `reports/` and `output.txt` are gitignored so real scan outputs and local IPs stay on your machine and are never committed.
 
 ## Testing
 
