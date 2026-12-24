@@ -82,6 +82,7 @@ def _run_nmap_port_scan(
     target: str,
     timeout: int,
     with_services: bool,
+    ports: list[int] | None = None,
 ) -> tuple[str, str]:
     """Validate target and execute Nmap -sT (optionally with -sV) returning raw XML."""
     normalized_target, is_ipv6 = validate_host_target(target)
@@ -97,7 +98,12 @@ def _run_nmap_port_scan(
     cmd.append("-sT")
     if with_services:
         cmd.append("-sV")
-    cmd.extend(["--top-ports", "100", "-oX", "-", normalized_target])
+    if ports:
+        port_spec = ",".join(str(port) for port in ports)
+        cmd.extend(["-p", port_spec])
+    else:
+        cmd.extend(["--top-ports", "100"])
+    cmd.extend(["-oX", "-", normalized_target])
 
     try:
         result = subprocess.run(
@@ -121,9 +127,15 @@ def _run_nmap_port_scan(
     return normalized_target, result.stdout
 
 
-def scan_ports(target: str, timeout: int = 60) -> tuple[str, list[tuple[int, str]]]:
-    """Run Nmap TCP connect scan (-sT --top-ports 100 -oX -) against a target."""
-    normalized_target, xml_output = _run_nmap_port_scan(target, timeout, with_services=False)
+def scan_ports(
+    target: str,
+    timeout: int = 60,
+    ports: list[int] | None = None,
+) -> tuple[str, list[tuple[int, str]]]:
+    """Run Nmap TCP connect scan (-sT) against a target."""
+    normalized_target, xml_output = _run_nmap_port_scan(
+        target, timeout, with_services=False, ports=ports
+    )
     return normalized_target, parse_port_scan_xml(xml_output)
 
 
