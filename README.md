@@ -9,6 +9,7 @@ A lightweight, modular Python CLI wrapper around **Nmap** for authorized network
 - **Host Discovery (`discover`)** — Identifies live hosts on an IPv4/IPv6 address or CIDR network using `nmap -sn -oX -`.
 - **Port Scanning (`scan`)** — Runs a TCP connect scan against the top 100 common ports on a single IP or hostname using `nmap -sT --top-ports 100 -oX -`.
 - **Service & Version Detection (`services`)** — Probes open top-100 TCP ports using `nmap -sT -sV --top-ports 100 -oX -` and displays service names and versions.
+- **Report Export (`--save txt` / `--save json`)** — Optionally saves timestamped reports inside `reports/` (gitignored so real scan outputs and local IPs never get pushed to GitHub).
 - **Safe Execution & Validation** — Validates targets with `ipaddress` / strict hostname checks, invokes Nmap with argument lists (never `shell=True`), parses XML with `xml.etree.ElementTree`, and handles timeouts, missing Nmap, and invalid XML cleanly.
 
 ## Requirements
@@ -48,11 +49,75 @@ PYTHONPATH=src python -m recon.main scan --target 192.168.1.1
 PYTHONPATH=src python -m recon.main services --target 192.168.1.1
 ```
 
-All three subcommands also accept:
-- `--timeout <seconds>` (defaults: `60` for `discover`/`scan`, `120` for `services`).
-- `--save txt` or `--save json` to save a timestamped report into `reports/`.
+### `scan` vs. `services`
 
-IPv6 targets automatically pass `-6` to Nmap. `reports/` and `output.txt` are gitignored so real scan outputs and local IPs stay on your machine and are never committed.
+- **`scan`** runs `nmap -sT --top-ports 100` — fast check that only reports whether ports are **open**.
+- **`services`** adds `-sV` (`nmap -sT -sV --top-ports 100`) — sends lightweight protocol probes to each open port to identify the **service name** and **product/version**, which takes longer (hence its `120s` default timeout vs. `60s` for `scan`).
+
+### Limitations of Top-100 TCP Port Scanning
+
+- Only checks the **100 most common TCP ports** — services running on non-standard or uncommon high ports (for example, `8081` or custom app ports) will not appear.
+- Does not scan **UDP ports** (such as DNS `53/udp` or SNMP `161/udp`).
+- TCP connect scans (`-sT`) complete the full three-way handshake, making them slower and more easily logged by firewalls than privileged SYN scans (`-sS`).
+
+### Options & Saving Reports
+
+All three subcommands accept:
+- `--timeout <seconds>` (defaults: `60` for `discover`/`scan`, `120` for `services`).
+- `--save txt` or `--save json` to write a timestamped report into `reports/`.
+
+IPv6 targets automatically pass `-6` to Nmap. `reports/*` (except `reports/.gitkeep`) and `output.txt` are gitignored so real scan outputs and local IPs stay on your machine.
+
+### Example `services` Output
+
+```text
+========================================
+       NETWORK RECON TOOLKIT
+========================================
+
+Operation: Service Detection
+Target: 192.168.1.1
+
+[+] Starting service/version detection...
+
+PORT    STATE   SERVICE       VERSION
+--------------------------------------------------
+22      OPEN    ssh           OpenSSH 9.6p1
+5000    OPEN    unknown       -
+
+----------------------------------------
+Total open ports: 2
+Scan completed successfully.
+----------------------------------------
+```
+
+### Example Report Formats
+
+**TXT (`reports/<operation>_<target>_<timestamp>.txt`):** saves the exact terminal report shown above (including the header, table/list, and summary footer).
+
+**JSON (`reports/<operation>_<target>_<timestamp>.json`):**
+```json
+{
+  "operation": "services",
+  "target": "192.168.1.1",
+  "timestamp_utc": "2026-12-24T05:26:51.123456+00:00",
+  "count": 2,
+  "results": [
+    {
+      "port": 22,
+      "state": "open",
+      "service": "ssh",
+      "version": "OpenSSH 9.6p1"
+    },
+    {
+      "port": 5000,
+      "state": "open",
+      "service": "unknown",
+      "version": ""
+    }
+  ]
+}
+```
 
 ## Testing
 
@@ -72,11 +137,13 @@ PYTHONPATH=src python -m unittest discover -s tests -v
 ```text
 network-recon-toolkit/
 ├── docs/
+│   ├── mocked_sample_output.txt
 │   └── screenshots/
 │       ├── 01_host_discovery_live_scan.png
 │       ├── 02_host_discovery_unit_tests.png
 │       ├── 03_port_scan_unit_tests.png
-│       └── 04_port_scan_live_scan.png
+│       ├── 04_port_scan_live_scan.png
+│       └── 05_version_scan_live_scan.png
 ├── reports/
 │   └── .gitkeep
 ├── src/
@@ -84,6 +151,7 @@ network-recon-toolkit/
 │       ├── __init__.py
 │       ├── discovery.py    # Host discovery (-sn) and XML parsing
 │       ├── main.py         # CLI parser and report formatting
+│       ├── reporting.py    # TXT/JSON report export into reports/
 │       ├── scanner.py      # Port scan (-sT), service detection (-sV), XML parsing
 │       └── utils.py        # Target validation, Nmap lookup, IP sorting
 ├── tests/
@@ -116,4 +184,4 @@ network-recon-toolkit/
 - [x] Service and version detection (`services`)
 - [x] Real Nmap XML integration test
 - [x] README documentation
-- [ ] Saved report export (`reports/`)
+- [x] Saved report export (TXT/JSON)

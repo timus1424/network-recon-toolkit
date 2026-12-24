@@ -1,0 +1,55 @@
+========================================
+       NETWORK RECON TOOLKIT
+========================================
+
+Operation: Host Discovery
+Target: 192.168.1.0/24
+
+[+] Starting host discovery...
+
+[+] Live hosts discovered:
+
+192.168.1.1
+192.168.1.2
+
+----------------------------------------
+Total hosts detected: 2
+Scan completed successfully.
+----------------------------------------
+========================================
+       NETWORK RECON TOOLKIT
+========================================
+
+Operation: Port Scan
+Target: 192.168.1.1
+
+[+] Starting TCP connect scan...
+
+PORT      STATE
+---------------------
+22        OPEN
+80        OPEN
+443       OPEN
+
+----------------------------------------
+Total open ports: 3
+Scan completed successfully.
+----------------------------------------
+========================================
+       NETWORK RECON TOOLKIT
+========================================
+
+Operation: Service Detection
+Target: 192.168.1.1
+
+[+] Starting service/version detection...
+
+PORT    STATE   SERVICE       VERSION
+--------------------------------------------------
+22      OPEN    ssh           OpenSSH 9.6p1
+5000    OPEN    unknown       -
+
+----------------------------------------
+Total open ports: 2
+Scan completed successfully.
+----------------------------------------
