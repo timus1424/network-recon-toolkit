@@ -176,6 +176,9 @@ network-recon-toolkit/
 ### Port Scan (Live Scan)
 ![Port scan live scan](docs/screenshots/04_port_scan_live_scan.png)
 
+### Service & Version Detection
+![Service detection](docs/screenshots/05_version_scan_live_scan.png)
+
 ## Roadmap
 
 - [x] Environment verification & virtual environment setup

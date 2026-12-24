@@ -6,7 +6,7 @@ from dataclasses import dataclass
 import subprocess
 import xml.etree.ElementTree as ET
 
-from recon.utils import find_nmap, validate_host_target
+from recon.utils import find_nmap, validate_host_target, validate_ports
 
 
 class ScanError(Exception):
@@ -84,8 +84,9 @@ def _run_nmap_port_scan(
     with_services: bool,
     ports: list[int] | None = None,
 ) -> tuple[str, str]:
-    """Validate target and execute Nmap -sT (optionally with -sV) returning raw XML."""
+    """Validate target/ports and execute Nmap -sT (optionally with -sV) returning raw XML."""
     normalized_target, is_ipv6 = validate_host_target(target)
+    validated_ports = validate_ports(ports) if ports is not None else None
 
     try:
         nmap_path = find_nmap()
@@ -98,8 +99,8 @@ def _run_nmap_port_scan(
     cmd.append("-sT")
     if with_services:
         cmd.append("-sV")
-    if ports:
-        port_spec = ",".join(str(port) for port in ports)
+    if validated_ports is not None:
+        port_spec = ",".join(str(port) for port in validated_ports)
         cmd.extend(["-p", port_spec])
     else:
         cmd.extend(["--top-ports", "100"])

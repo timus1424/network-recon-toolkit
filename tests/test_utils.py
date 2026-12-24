@@ -25,7 +25,7 @@ from recon.scanner import (
     parse_service_scan_xml,
     scan_ports,
 )
-from recon.utils import sort_ip_addresses, validate_host_target, validate_target
+from recon.utils import sort_ip_addresses, validate_host_target, validate_ports, validate_target
 
 SAMPLE_XML = """<?xml version="1.0" encoding="UTF-8"?>
 <nmaprun>
@@ -485,6 +485,55 @@ class TestCLI(unittest.TestCase):
         self.assertIn("unknown", report)
         self.assertNotIn("telnet", report)
         self.assertIn("Total open ports: 2", report)
+
+
+class TestValidatePorts(unittest.TestCase):
+    def test_valid_ports(self) -> None:
+        self.assertEqual(validate_ports([1, 22, 443, 65535]), [1, 22, 443, 65535])
+
+    def test_rejects_empty_list(self) -> None:
+        with self.assertRaises(ValueError):
+            validate_ports([])
+
+    def test_rejects_out_of_range_ports(self) -> None:
+        for bad in ([0], [-1], [65536], [80, 70000]):
+            with self.subTest(ports=bad):
+                with self.assertRaises(ValueError):
+                    validate_ports(bad)
+
+    def test_rejects_duplicates(self) -> None:
+        with self.assertRaises(ValueError):
+            validate_ports([22, 80, 22])
+
+    def test_rejects_non_integers_and_booleans(self) -> None:
+        for bad in (["80"], [80.5], [True], [None]):
+            with self.subTest(ports=bad):
+                with self.assertRaises(ValueError):
+                    validate_ports(bad)  # type: ignore[arg-type]
+
+    @patch("recon.scanner.find_nmap", return_value="/opt/homebrew/bin/nmap")
+    @patch("recon.scanner.subprocess.run")
+    def test_scan_ports_passes_validated_custom_ports(
+        self, mock_run: MagicMock, _mock_nmap: MagicMock
+    ) -> None:
+        mock_run.return_value = subprocess.CompletedProcess(
+            args=[], returncode=0, stdout=SAMPLE_PORT_SCAN_XML, stderr=""
+        )
+        scan_ports("192.168.1.1", ports=[22, 443])
+        args_sent = mock_run.call_args.args[0]
+        self.assertEqual(
+            args_sent,
+            ["/opt/homebrew/bin/nmap", "-sT", "-p", "22,443", "-oX", "-", "192.168.1.1"],
+        )
+
+    @patch("recon.scanner.find_nmap", return_value="/opt/homebrew/bin/nmap")
+    @patch("recon.scanner.subprocess.run")
+    def test_scan_ports_rejects_invalid_ports_before_calling_nmap(
+        self, mock_run: MagicMock, _mock_nmap: MagicMock
+    ) -> None:
+        with self.assertRaises(ValueError):
+            scan_ports("192.168.1.1", ports=[80, 80])
+        mock_run.assert_not_called()
 
 
 if __name__ == "__main__":

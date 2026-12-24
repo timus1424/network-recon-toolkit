@@ -81,6 +81,26 @@ def validate_host_target(target: str) -> tuple[str, bool]:
     return candidate.lower(), False
 
 
+def validate_ports(ports: list[int]) -> list[int]:
+    """Validate a sequence of unique integer TCP ports in the range 1..65535."""
+    if not ports:
+        raise ValueError("Ports list cannot be empty. Provide one or more ports (1-65535).")
+
+    seen: set[int] = set()
+    validated: list[int] = []
+    for port in ports:
+        if isinstance(port, bool) or not isinstance(port, int):
+            raise ValueError(f"Invalid port '{port!r}'. Port numbers must be integers.")
+        if not 1 <= port <= 65535:
+            raise ValueError(f"Invalid port {port}. Port numbers must be between 1 and 65535.")
+        if port in seen:
+            raise ValueError(f"Duplicate port {port} provided. Remove duplicate entries.")
+        seen.add(port)
+        validated.append(port)
+
+    return validated
+
+
 def find_nmap() -> str:
     """Locate the Nmap executable on the system."""
     nmap_path = shutil.which("nmap")
